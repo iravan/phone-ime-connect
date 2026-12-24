@@ -2,38 +2,47 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Desktop Input</title>
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f4f5f7;
-    --fg: #1c1e21;
-    --muted: #6b7280;
-    --bubble-bg: #ffffff;
-    --bubble-border: #e2e4e8;
-    --accent: #2f6feb;
+    --bg: #fafafa;
+    --fg: #14161a;
+    --muted: #767d89;
+    --surface: #ffffff;
+    --surface-subtle: #f0f2f5;
+    --border: rgba(20, 22, 26, 0.09);
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.14);
     --accent-fg: #ffffff;
-    --danger: #b3261e;
+    --ok: #22a055;
+    --warn: #d98218;
+    --danger: #d9382e;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #17181c;
-      --fg: #e7e9ec;
-      --muted: #9aa0a8;
-      --bubble-bg: #24262b;
-      --bubble-border: #34363c;
-      --accent: #3b7cf6;
+      --bg: #111215;
+      --fg: #eceef2;
+      --muted: #848b98;
+      --surface: #1b1d22;
+      --surface-subtle: #23262d;
+      --border: rgba(255, 255, 255, 0.09);
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.22);
       --accent-fg: #ffffff;
-      --danger: #ff6b64;
+      --ok: #34c769;
+      --warn: #f0a43c;
+      --danger: #ff645c;
     }
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0; padding: 0; height: 100%;
     background: var(--bg); color: var(--fg);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
       Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
     /* Disables double-tap-to-zoom (the viewport flags cover pinch on
        Android; iOS pinch is handled by the gesturestart guard in JS). */
     touch-action: manipulation;
@@ -41,114 +50,256 @@
   body {
     display: flex; flex-direction: column;
     height: 100vh; height: 100dvh;
+    overflow: hidden;
   }
+
+  /* --- Minimalist header ------------------------------------------------ */
   header {
-    padding: 0.9rem 1rem; border-bottom: 1px solid var(--bubble-border);
+    padding: calc(0.7rem + env(safe-area-inset-top, 0px)) 1rem 0.65rem;
     display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0;
   }
-  header h1 { font-size: 1.05rem; margin: 0; font-weight: 600; }
   #status-dot {
-    width: 0.55rem; height: 0.55rem; border-radius: 50%;
+    width: 0.48rem; height: 0.48rem; border-radius: 50%;
     background: var(--muted); flex-shrink: 0;
+    transition: background-color 180ms ease, opacity 180ms ease;
   }
-  #status-dot.ok { background: #2fa84f; }
+  #status-dot.ok { background: var(--ok); }
+  #status-dot.warn { background: var(--warn); }
   #status-dot.err { background: var(--danger); }
-  #status-text {
-    font-size: 0.8rem; color: var(--muted); margin-left: auto;
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  header h1 {
+    font-size: 0.92rem; margin: 0; font-weight: 600;
+    letter-spacing: -0.01em; color: var(--fg); opacity: 0.86;
   }
+  .hdr-spacer { flex: 1; }
   .hdr-btn {
-    flex-shrink: 0; border: 1px solid var(--bubble-border); border-radius: 999px;
-    background: var(--bubble-bg); color: var(--fg); cursor: pointer;
-    font-size: 0.8rem; font-weight: 600; line-height: 1;
-    padding: 0.35rem 0.6rem; min-width: 2rem;
+    flex-shrink: 0; border: none; border-radius: 999px;
+    background: transparent; color: var(--muted); cursor: pointer;
+    font-size: 0.78rem; font-weight: 600; line-height: 1;
+    padding: 0.4rem 0.62rem; min-width: 1.95rem;
+    transition: background-color 150ms ease, color 150ms ease, opacity 180ms ease;
   }
-  .hdr-btn:active { background: var(--bubble-border); }
+  .hdr-btn:hover, .hdr-btn:focus-visible {
+    background: var(--surface-subtle); color: var(--fg); outline: none;
+  }
+  .hdr-btn:active { background: var(--border); }
   #speed-toggle[aria-pressed="true"] {
-    background: var(--accent); color: var(--accent-fg); border-color: var(--accent);
+    background: var(--accent-soft); color: var(--accent);
+  }
+  /* Hide auto-send toggle while disconnected; soften secondary chrome while typing. */
+  body.disconnected #speed-toggle { display: none; }
+  body.typing .hdr-btn { opacity: 0.35; }
+  body.typing .hdr-btn:hover,
+  body.typing .hdr-btn:active,
+  body.typing .hdr-btn:focus-visible { opacity: 1; }
+
+  /* --- Main stage: history + quiet empty / connection states ------------ */
+  main {
+    flex: 1; min-height: 0; position: relative;
+    display: flex; flex-direction: column;
   }
   #history {
-    flex: 1; overflow-y: auto; padding: 1rem;
-    display: flex; flex-direction: column; gap: 0.5rem;
+    flex: 1; min-height: 0; overflow-y: auto;
+    padding: 0.5rem 1rem 1.25rem;
+    display: flex; flex-direction: column; gap: 0.45rem;
+    transition: opacity 200ms ease;
   }
   /* Anchor messages to the bottom: when they don't fill the pane the first
      one's auto top-margin pushes the stack down; once they overflow it
      collapses to 0 and the pane scrolls normally. */
   #history > :first-child { margin-top: auto; }
+  body.disconnected.empty #history { display: none; }
+  body.disconnected:not(.empty) #history { opacity: 0.4; }
+
+  #empty-hint {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    padding: 2rem; text-align: center; pointer-events: none;
+    color: var(--muted); font-size: 0.92rem; opacity: 0;
+    transition: opacity 180ms ease;
+  }
+  body.connected.empty:not(.typing) #empty-hint { opacity: 0.65; }
+
+  /* Centered calm state when disconnected & empty; sleek bottom bar when
+     disconnected mid-session with existing history. */
+  #connection-state {
+    display: none; align-items: center; justify-content: center;
+    gap: 0.6rem; text-align: center; color: var(--muted);
+    font-size: 0.9rem; line-height: 1.45;
+  }
+  body.disconnected #connection-state { display: flex; }
+  body.disconnected.empty #connection-state {
+    flex: 1; flex-direction: column; padding: 2rem 1.75rem 4rem;
+  }
+  body.disconnected:not(.empty) #connection-state {
+    flex-shrink: 0;
+    padding: 0.85rem 1rem calc(0.85rem + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    font-size: 0.84rem;
+  }
+  #conn-dot {
+    width: 0.55rem; height: 0.55rem; border-radius: 50%;
+    background: var(--muted); flex-shrink: 0;
+  }
+  #conn-dot.warn { background: var(--warn); animation: pulse 1.5s ease-in-out infinite; }
+  #conn-dot.connecting { background: var(--muted); animation: pulse 1.5s ease-in-out infinite; }
+  #conn-dot.err { background: var(--danger); animation: none; }
+  #conn-text { max-width: 24ch; }
+  body.disconnected:not(.empty) #conn-text { max-width: none; }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.35; transform: scale(0.92); }
+    50% { opacity: 1; transform: scale(1.08); }
+  }
+
+  /* --- Message bubbles -------------------------------------------------- */
   .bubble {
-    max-width: 80%; padding: 0.55rem 0.8rem; border-radius: 1rem;
-    background: var(--bubble-bg); border: 1px solid var(--bubble-border);
+    max-width: 82%; padding: 0.55rem 0.85rem; border-radius: 1.05rem;
+    background: var(--surface); border: 1px solid var(--border);
     align-self: flex-start; word-break: break-word; white-space: pre-wrap;
-    font-size: 0.95rem; line-height: 1.35;
+    font-size: 0.95rem; line-height: 1.38;
+    animation: bubble-in 150ms ease-out;
+  }
+  @keyframes bubble-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
   }
   .bubble.mine {
     align-self: flex-end; background: var(--accent); color: var(--accent-fg);
-    border-color: var(--accent);
+    border-color: transparent;
   }
   .bubble.system {
     align-self: center; background: transparent; border: none;
     color: var(--muted); font-size: 0.8rem; text-align: center;
+    padding: 0.25rem 0.5rem;
   }
-  .bubble .tick { font-size: 0.7rem; opacity: 0.75; display: block; margin-top: 0.15rem; }
+  .bubble .tick {
+    font-size: 0.68rem; opacity: 0.72; display: block;
+    margin-top: 0.16rem; text-align: right;
+  }
+  /* Only show the delivery tick on the newest bubble or while still sending. */
+  .bubble.mine:not(:last-child):not(.pending) .tick { display: none; }
+
+  /* --- Composer (hidden when disconnected; expands while typing) -------- */
   form#composer {
-    display: flex; gap: 0.5rem; padding: 0.75rem;
-    border-top: 1px solid var(--bubble-border); flex-shrink: 0;
-    background: var(--bg);
+    position: relative;
+    display: flex; align-items: center; gap: 0.45rem;
+    padding: 0.55rem 0.75rem calc(0.65rem + env(safe-area-inset-bottom, 0px));
+    background: var(--bg); flex-shrink: 0;
+  }
+  body.disconnected form#composer { display: none; }
+
+  .input-wrap {
+    flex: 1; min-width: 0; position: relative;
+    border-radius: 1.35rem; overflow: hidden;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+  .input-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   #text {
-    flex: 1; border: 1px solid var(--bubble-border); border-radius: 1.2rem;
-    padding: 0.6rem 1rem; font-size: 1rem; background: var(--bubble-bg);
-    color: var(--fg); outline: none;
+    display: block; width: 100%; border: none; background: transparent;
+    padding: 0.62rem 1rem; font-size: 1rem; color: var(--fg); outline: none;
   }
-  #text:focus { border-color: var(--accent); }
-  #text:disabled { opacity: 0.5; }
+  #text::placeholder { color: var(--muted); opacity: 0.75; }
+  #auto-bar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+    background: var(--accent); opacity: 0;
+    transform: scaleX(0); transform-origin: left center;
+    pointer-events: none;
+  }
+  #auto-bar.counting {
+    opacity: 0.85;
+    animation: auto-fill var(--auto-ms, 1000ms) linear forwards;
+  }
+  @keyframes auto-fill {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+  }
+
   .keybtn {
-    flex-shrink: 0; min-width: 2.6rem; padding: 0 0.55rem;
-    border: 1px solid var(--bubble-border); border-radius: 1.2rem;
-    background: var(--bubble-bg); color: var(--fg);
-    font-size: 1rem; font-weight: 600; cursor: pointer; line-height: 1;
+    flex-shrink: 0; min-width: 2.5rem; height: 2.5rem; padding: 0 0.55rem;
+    border: 1px solid transparent; border-radius: 1.25rem;
+    background: var(--surface-subtle); color: var(--muted);
+    font-size: 0.92rem; font-weight: 600; cursor: pointer; line-height: 1;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background-color 150ms ease, color 150ms ease,
+      max-width 180ms ease, min-width 180ms ease, padding 180ms ease,
+      opacity 150ms ease, margin 180ms ease;
+    max-width: 3.5rem; overflow: hidden; white-space: nowrap;
   }
-  .keybtn:active { background: var(--bubble-border); }
-  .keybtn:disabled { opacity: 0.5; }
-  #composer { position: relative; }
+  .keybtn:active { background: var(--border); color: var(--fg); }
+  /* While actively typing, hide desktop-only Esc/Backspace so the input gets
+     full width and focus; light up Enter as the clear active send key. */
+  body.typing .keybtn.idle-only {
+    max-width: 0; min-width: 0; padding: 0; margin-right: -0.45rem;
+    opacity: 0; pointer-events: none; border-width: 0;
+  }
+  body.typing #key-enter {
+    background: var(--accent); color: var(--accent-fg);
+  }
+  body.typing #key-enter:active { filter: brightness(0.92); }
+
+  /* Clear-all pill: ONLY visible when connected, has history, and not typing. */
   #clear-all {
     position: absolute; bottom: 100%; left: 50%;
-    transform: translate(-50%, -10px);
-    display: flex; align-items: center; gap: 0.35rem;
-    border: 1px solid var(--bubble-border); border-radius: 999px;
-    padding: 0.4rem 0.9rem; background: var(--bubble-bg); color: var(--muted);
-    font-size: 0.8rem; font-weight: 600; cursor: pointer;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+    transform: translate(-50%, -6px);
+    display: inline-flex; align-items: center; gap: 0.32rem;
+    border: 1px solid var(--border); border-radius: 999px;
+    padding: 0.34rem 0.78rem; background: var(--surface); color: var(--muted);
+    font-size: 0.76rem; font-weight: 600; cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
     white-space: nowrap;
+    opacity: 1; pointer-events: auto;
+    transition: opacity 150ms ease, transform 150ms ease, color 150ms ease;
   }
-  #clear-all svg { width: 0.85rem; height: 0.85rem; flex-shrink: 0; }
+  #clear-all:active { color: var(--fg); }
+  #clear-all svg { width: 0.78rem; height: 0.78rem; flex-shrink: 0; }
+  body.empty #clear-all,
+  body.typing #clear-all,
+  body.disconnected #clear-all {
+    opacity: 0; pointer-events: none;
+    transform: translate(-50%, 0);
+  }
+
+  /* --- Help modal ------------------------------------------------------- */
   .modal {
     position: fixed; inset: 0; z-index: 10; padding: 1.5rem;
-    background: rgba(0, 0, 0, 0.5);
+    background: rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
     display: none; align-items: center; justify-content: center;
   }
   .modal.open { display: flex; }
   .modal-card {
-    background: var(--bg); color: var(--fg);
-    border: 1px solid var(--bubble-border); border-radius: 1rem;
-    width: 100%; max-width: 26rem; max-height: 80vh; overflow-y: auto;
-    padding: 1.25rem; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+    background: var(--surface); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 1.1rem;
+    width: 100%; max-width: 24rem; max-height: 80vh; overflow-y: auto;
+    padding: 1.35rem; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.24);
   }
-  .modal-card h2 { margin: 0 0 0.75rem; font-size: 1.1rem; }
-  .modal-card ul { margin: 0 0 1rem; padding-left: 1.1rem; }
-  .modal-card li { margin: 0.45rem 0; font-size: 0.9rem; line-height: 1.45; }
+  .modal-card h2 {
+    margin: 0 0 0.85rem; font-size: 1rem; font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .modal-card ul { margin: 0 0 1.15rem; padding-left: 1.1rem; }
+  .modal-card li {
+    margin: 0.45rem 0; font-size: 0.88rem; line-height: 1.48;
+    color: var(--muted);
+  }
   #help-close {
-    display: block; width: 100%; padding: 0.6rem; border: none;
+    display: block; width: 100%; padding: 0.62rem; border: none;
     border-radius: 0.8rem; background: var(--accent); color: var(--accent-fg);
-    font-size: 0.95rem; font-weight: 600; cursor: pointer;
+    font-size: 0.92rem; font-weight: 600; cursor: pointer;
   }
+  #help-close:active { filter: brightness(0.92); }
 </style>
 </head>
-<body>
+<body class="disconnected empty">
 <header>
   <span id="status-dot"></span>
   <h1 id="page-title">Desktop Input</h1>
-  <span id="status-text">Connecting…</span>
+  <span class="hdr-spacer"></span>
   <button id="speed-toggle" class="hdr-btn" type="button" aria-pressed="false">1s</button>
   <button id="help-btn" class="hdr-btn" type="button" aria-label="Help">?</button>
 </header>
@@ -159,7 +310,14 @@
     <button id="help-close" type="button">Got it</button>
   </div>
 </div>
-<div id="history"></div>
+<main>
+  <div id="empty-hint"></div>
+  <div id="history"></div>
+  <div id="connection-state" role="status" aria-live="polite">
+    <span id="conn-dot" class="connecting"></span>
+    <span id="conn-text">Connecting…</span>
+  </div>
+</main>
 <form id="composer" autocomplete="off">
   <button id="clear-all" type="button">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -167,12 +325,15 @@
       <path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
       <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
     </svg>
-    <span id="clear-all-label">Clear all</span>
+    <span id="clear-all-label">Clear</span>
   </button>
-  <button type="button" class="keybtn" data-key="escape" id="key-escape">Esc</button>
-  <button type="button" class="keybtn" data-key="delete" id="key-delete">⌫</button>
-  <input id="text" type="text" placeholder="Type a message…" maxlength="2000"
-         autocomplete="off" enterkeyhint="send">
+  <button type="button" class="keybtn idle-only" data-key="escape" id="key-escape">Esc</button>
+  <button type="button" class="keybtn idle-only" data-key="delete" id="key-delete">⌫</button>
+  <div class="input-wrap">
+    <input id="text" type="text" placeholder="Type a message…" maxlength="2000"
+           autocomplete="off" enterkeyhint="send">
+    <div id="auto-bar"></div>
+  </div>
   <button type="button" class="keybtn" data-key="enter" id="key-enter">⏎</button>
 </form>
 <script>
@@ -193,13 +354,14 @@
     title: 'Desktop Input',
     connecting: 'Connecting…',
     connected: 'Connected',
-    disconnectedReconnecting: 'Disconnected — reconnecting…',
-    disconnectedGiveUp: 'Disconnected — ask the desktop for a new code',
-    reconnectStale: 'Can’t reach the computer — still trying… (scan the QR again if it doesn’t come back)',
+    emptyHint: 'Type or dictate below',
+    disconnectedReconnecting: 'Reconnecting…',
+    disconnectedGiveUp: 'Disconnected — scan a new code on your computer',
+    reconnectStale: 'Can’t reach the computer — still trying, or scan the QR again',
     needScan: 'Scan the QR code on your computer to connect.',
     connectionError: 'Connection error',
     placeholder: 'Type a message…',
-    clearAll: 'Clear all',
+    clearAll: 'Clear',
     keyEnter: 'Enter',
     keyBackspace: 'Backspace',
     keyEscape: 'Esc',
@@ -234,13 +396,14 @@
     title: '桌面輸入',
     connecting: '連線中…',
     connected: '已連線',
-    disconnectedReconnecting: '已中斷連線 — 正在重新連線…',
-    disconnectedGiveUp: '已中斷連線 — 請向桌面端索取新代碼',
-    reconnectStale: '無法連線到電腦 — 仍在嘗試…（若遲遲無法連上，請重新掃描 QR code）',
+    emptyHint: '在下方輸入或語音口述',
+    disconnectedReconnecting: '正在重新連線…',
+    disconnectedGiveUp: '已中斷連線 — 請重新掃描電腦上的新代碼',
+    reconnectStale: '無法連線到電腦 — 仍在嘗試，或重新掃描 QR code',
     needScan: '請掃描電腦上的 QR code 以連線。',
     connectionError: '連線錯誤',
     placeholder: '輸入訊息…',
-    clearAll: '全部清除',
+    clearAll: '清除',
     keyEnter: 'Enter 鍵',
     keyBackspace: '退格鍵',
     keyEscape: 'Esc 鍵',
@@ -294,18 +457,23 @@
   document.title = T.title;
 
   var HISTORY_MAX = 10;
+  var body = document.body;
   var historyEl = document.getElementById('history');
+  var emptyHint = document.getElementById('empty-hint');
   var statusDot = document.getElementById('status-dot');
-  var statusText = document.getElementById('status-text');
+  var connDot = document.getElementById('conn-dot');
+  var connText = document.getElementById('conn-text');
   var pageTitle = document.getElementById('page-title');
   var form = document.getElementById('composer');
   var input = document.getElementById('text');
+  var autoBar = document.getElementById('auto-bar');
   var clearAllBtn = document.getElementById('clear-all');
   var clearAllLabel = document.getElementById('clear-all-label');
   var keyButtons = form.querySelectorAll('.keybtn');
 
   pageTitle.textContent = T.title;
-  statusText.textContent = T.connecting;
+  emptyHint.textContent = T.emptyHint;
+  connText.textContent = T.connecting;
   input.placeholder = T.placeholder;
   clearAllLabel.textContent = T.clearAll;
 
@@ -317,9 +485,24 @@
     if (name) { btn.setAttribute('aria-label', name); btn.title = name; }
   });
 
+  var isConnected = false;
+  var composing = false;
+
+  function syncUiState() {
+    var hasHistory = historyEl.children.length > 0;
+    var isTyping = isConnected && (composing || input.value.trim().length > 0);
+    body.classList.toggle('connected', isConnected);
+    body.classList.toggle('disconnected', !isConnected);
+    body.classList.toggle('empty', !hasHistory);
+    body.classList.toggle('typing', isTyping);
+  }
+
   function setInputEnabled(enabled) {
+    isConnected = enabled;
     input.disabled = !enabled;
     Array.prototype.forEach.call(keyButtons, function (btn) { btn.disabled = !enabled; });
+    if (!enabled) { stopAutoBar(); }
+    syncUiState();
   }
 
   // --- Auto-send speed toggle (1s default / 3s slow) --------------------
@@ -331,6 +514,7 @@
     speedToggle.setAttribute('aria-pressed', slow ? 'true' : 'false');
     speedToggle.textContent = slow ? T.speedSlow : T.speedFast;
     autoSendMs = slow ? 3000 : 1000;
+    if (idleTimer) { scheduleIdleSend(); }
     input.focus();
   });
 
@@ -349,7 +533,10 @@
     helpList.appendChild(li);
   });
   function openHelp() { helpModal.classList.add('open'); }
-  function closeHelp() { helpModal.classList.remove('open'); input.focus(); }
+  function closeHelp() {
+    helpModal.classList.remove('open');
+    if (isConnected) { input.focus(); }
+  }
   helpBtn.addEventListener('click', openHelp);
   helpClose.addEventListener('click', closeHelp);
   // Tap the dimmed backdrop (outside the card) to dismiss.
@@ -366,9 +553,9 @@
     }
   }
 
-  function addBubble(kind, text, tick) {
+  function addBubble(kind, text, tick, isPending) {
     var el = document.createElement('div');
-    el.className = 'bubble ' + kind;
+    el.className = 'bubble ' + kind + (isPending ? ' pending' : '');
     el.textContent = text; // never innerHTML: no message content is ever parsed as markup
     if (tick) {
       var t = document.createElement('span');
@@ -379,12 +566,14 @@
     historyEl.appendChild(el);
     trimHistory();
     historyEl.scrollTop = historyEl.scrollHeight;
+    syncUiState();
     return el;
   }
 
   function setStatus(kind, label) {
     statusDot.className = kind;
-    statusText.textContent = label;
+    connDot.className = kind || 'connecting';
+    connText.textContent = label;
   }
 
   var wsProto = (location.protocol === 'https:') ? 'wss://' : 'ws://';
@@ -483,18 +672,22 @@
           haveSecret = true;
         }
       } else if (msg.type === 'history') {
+        historyEl.textContent = '';
+        pending.length = 0;
         (msg.items || []).forEach(function (item) {
-          addBubble('mine', item.text, T.tickSent);
+          addBubble('mine', item.text, T.tickSent, false);
         });
+        syncUiState();
       } else if (msg.type === 'ack') {
         if (pending.length) {
           var bubble = pending.shift();
+          bubble.classList.remove('pending');
           var tick = bubble.querySelector('.tick');
           if (tick) { tick.textContent = T.tickDelivered; }
         }
       } else if (msg.type === 'error') {
         var localized = msg.code && T.errors[msg.code];
-        addBubble('system', localized || msg.message || T.errorFallback);
+        addBubble('system', localized || msg.message || T.errorFallback, null, false);
       }
     });
   }
@@ -508,10 +701,22 @@
   // `autoSendMs` is 1s by default; the header toggle bumps it to 3s.
   var autoSendMs = 1000;
   var idleTimer = null;
-  var composing = false;
+
+  function stopAutoBar() {
+    autoBar.classList.remove('counting');
+  }
+
+  function startAutoBar(ms) {
+    autoBar.classList.remove('counting');
+    autoBar.style.setProperty('--auto-ms', ms + 'ms');
+    // Force reflow so the CSS animation restarts cleanly from 0 on each keystroke.
+    void autoBar.offsetWidth;
+    autoBar.classList.add('counting');
+  }
 
   function cancelIdle() {
     if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    stopAutoBar();
   }
 
   function sendMessage() {
@@ -520,24 +725,34 @@
     if (composing || !text || !text.trim()) { return; }
     if (!ws || ws.readyState !== WebSocket.OPEN) { return; }
     ws.send(JSON.stringify({ type: 'message', text: text }));
-    var bubble = addBubble('mine', text, T.tickSending);
+    var bubble = addBubble('mine', text, T.tickSending, true);
     pending.push(bubble);
     input.value = '';
+    syncUiState();
   }
 
   function scheduleIdleSend() {
     cancelIdle();
+    syncUiState();
     if (composing || !input.value.trim()) { return; }
+    startAutoBar(autoSendMs);
     idleTimer = setTimeout(sendMessage, autoSendMs);
   }
 
-  // Every keystroke restarts the idle countdown; a 2s pause sends.
+  // Every keystroke restarts the idle countdown.
   input.addEventListener('input', scheduleIdleSend);
 
   // While an IME is composing, hold off entirely; resume the countdown once
   // the character is committed.
-  input.addEventListener('compositionstart', function () { composing = true; cancelIdle(); });
-  input.addEventListener('compositionend', function () { composing = false; scheduleIdleSend(); });
+  input.addEventListener('compositionstart', function () {
+    composing = true;
+    cancelIdle();
+    syncUiState();
+  });
+  input.addEventListener('compositionend', function () {
+    composing = false;
+    scheduleIdleSend();
+  });
 
   form.addEventListener('submit', function (event) {
     event.preventDefault();
@@ -553,6 +768,7 @@
   clearAllBtn.addEventListener('click', function () {
     historyEl.textContent = '';
     pending.length = 0;
+    syncUiState();
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'clear' }));
     }
