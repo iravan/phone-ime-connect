@@ -22,6 +22,11 @@ use winit::window::Window;
 
 use crate::server::PairingServer;
 
+/// Prefixed onto the status line as a subtle at-a-glance state indicator.
+const DOT_CONNECTED: &str = "●";
+const DOT_WAITING: &str = "○";
+const DOT_RECONNECTING: &str = "◐";
+
 /// The AppKit target object whose action methods the dashboard buttons fire
 /// ("New code" and "Clear history"). NSButton only weakly references its
 /// target, so the owning [`Content`] keeps this alive.
@@ -163,17 +168,18 @@ impl Content {
         history.setSelectable(true);
         history.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         history.setAlignment(NSTextAlignment::Left);
+        history.setHidden(true);
 
         let stack = NSStackView::new(mtm);
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-        stack.setSpacing(16.0);
+        stack.setSpacing(14.0);
         stack.setAlignment(NSLayoutAttribute::CenterX);
         // Generous margins instead of edge-to-edge.
         stack.setEdgeInsets(NSEdgeInsets {
-            top: 28.0,
-            left: 28.0,
-            bottom: 28.0,
-            right: 28.0,
+            top: 24.0,
+            left: 24.0,
+            bottom: 24.0,
+            right: 24.0,
         });
         stack.addArrangedSubview(&status);
         stack.addArrangedSubview(&accessibility_notice);
@@ -188,7 +194,7 @@ impl Content {
 
         // A fixed content column so the message text left-aligns into a tidy
         // block (rather than hugging its own width and reading as centered).
-        const COL: f64 = 340.0;
+        const COL: f64 = 324.0;
         for v in [
             status.as_ref() as &NSView,
             accessibility_notice.as_ref(),
@@ -204,7 +210,7 @@ impl Content {
         }
 
         // Extra air around the separator so the two sections feel distinct.
-        stack.setCustomSpacing_afterView(24.0, &button);
+        stack.setCustomSpacing_afterView(20.0, &button);
         stack.setCustomSpacing_afterView(6.0, &separator);
 
         // Fill the content view and track its resizes.
@@ -268,22 +274,6 @@ impl Content {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        if connected {
-            set_text(&self.status, s.status_connected);
-            set_text(&self.hint, s.hint_connected);
-            self.qr.setHidden(true);
-        } else {
-            self.qr.setHidden(false);
-            if reconnecting {
-                set_text(&self.status, s.status_reconnecting);
-                set_text(&self.hint, s.hint_reconnecting);
-            } else {
-                set_text(&self.status, s.status_waiting);
-                set_text(&self.hint, s.hint_scan);
-            }
-            self.set_qr(&snapshot);
-        }
-
         let mut lines = String::new();
         if let Some(items) = snapshot.get("history").and_then(|v| v.as_array()) {
             for item in items {
@@ -295,10 +285,39 @@ impl Content {
                 }
             }
         }
-        set_text(&self.history, &lines);
-        // Show the whole "Received messages" section only once there's history.
         let has_history = !lines.is_empty();
-        self.separator.setHidden(!has_history);
+
+        if connected {
+            set_text(
+                &self.status,
+                &format!("{DOT_CONNECTED}  {}", s.status_connected),
+            );
+            self.status.setTextColor(None);
+            set_text(&self.hint, s.hint_connected);
+            self.qr.setHidden(true);
+        } else {
+            self.qr.setHidden(false);
+            if reconnecting {
+                set_text(
+                    &self.status,
+                    &format!("{DOT_RECONNECTING}  {}", s.status_reconnecting),
+                );
+                self.status
+                    .setTextColor(Some(&NSColor::systemOrangeColor()));
+                set_text(&self.hint, s.hint_reconnecting);
+            } else {
+                set_text(&self.status, &format!("{DOT_WAITING}  {}", s.status_waiting));
+                self.status.setTextColor(None);
+                set_text(&self.hint, s.hint_scan);
+            }
+            self.set_qr(&snapshot);
+        }
+
+        // Hide the connected hint once messages are already on screen, and
+        // only show the separator when both the QR area and history are visible.
+        self.hint.setHidden(connected && has_history);
+        set_text(&self.history, &lines);
+        self.separator.setHidden(connected || !has_history);
         self.messages_header.setHidden(!has_history);
         self.history.setHidden(!has_history);
         self.clear_button.setHidden(!has_history);
@@ -330,7 +349,7 @@ impl Content {
 fn label(text: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
     let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     label.setSelectable(false);
-    label.setPreferredMaxLayoutWidth(360.0);
+    label.setPreferredMaxLayoutWidth(324.0);
     label.setUsesSingleLineMode(false);
     label.setMaximumNumberOfLines(0);
     label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);

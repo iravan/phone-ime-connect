@@ -80,7 +80,7 @@ impl ApplicationHandler<UserEvent> for App {
                 .create_window(
                     Window::default_attributes()
                         .with_title("PhoneInputConnect")
-                        .with_inner_size(LogicalSize::new(420.0, 640.0)),
+                        .with_inner_size(LogicalSize::new(380.0, 480.0)),
                 )
                 .expect("failed to create the native window");
 
@@ -219,7 +219,7 @@ impl App {
         if let (Some(window), Some(content)) = (&self.window, &self.content) {
             let (_, h) = content.fitting_size();
             // Floor guards against a degenerate size before first layout.
-            let _ = window.request_inner_size(LogicalSize::new(420.0, h.max(240.0)));
+            let _ = window.request_inner_size(LogicalSize::new(380.0, h.max(140.0)));
         }
     }
 

@@ -1,28 +1,20 @@
 //! The primary UI on Windows: a native `native-windows-gui` (Win32)
-//! window showing the QR code, connection status, and message history,
-//! with a "New code" button -- the Windows equivalent of `window/linux.rs`'s
-//! GTK4 window (see that module's doc for the overall intent; the same
-//! rationale applies here).
+//! window showing only the controls relevant to the current state:
+//! - Waiting / reconnecting: status, QR code, concise hint, "New code"
+//! - Connected (idle): compact status bar + concise hint + "New code"
+//! - Connected (with messages): status bar + scrollable message history +
+//!   "Copy last" / "Clear"
 //!
-//! Per-row hover-to-copy buttons (like the Linux window has) aren't
-//! implemented here: nwg's plain controls don't support per-item
-//! interactive widgets without an owner-drawn ListView, which is a much
-//! larger undertaking. Instead, history is a read-only multi-line text
-//! box, with a single "Copy last message" button as the clipboard
-//! convenience.
+//! Hidden sections collapse completely and the window adapts its height
+//! cleanly, keeping the desktop footprint minimal and focused on whatever
+//! is active right now.
 //!
 //! A notification-area (system tray) icon sits alongside the window with a
 //! "Show", a checkable "Launch at login", and a "Quit" item. Closing the
-//! window hides it to the tray and keeps the pairing server running (unlike
-//! Linux, where closing still quits); "Quit" in the tray menu is what
-//! actually exits.
-//!
-//! Unlike the Linux window (built and smoke-tested on a real machine),
-//! this module is unverified: written from `native-windows-gui`'s
-//! documented API with no Windows machine available to actually compile
-//! or run it against.
+//! window hides it to the tray and keeps the pairing server running; "Quit"
+//! in the tray menu is what actually exits.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -32,38 +24,46 @@ use tokio::sync::broadcast;
 
 use crate::server::PairingServer;
 
-/// Prefixed onto the status line as a cheap, layout-free stand-in for the
-/// colored status dot the Linux window draws as a separate widget --
-/// nwg's plain `Label` has no runtime-settable color (only a build-time
-/// `background_color`, and no text color at all), so recoloring on every
-/// state change would mean destroying and rebuilding the control instead
-/// of just swapping a string. Shape alone still gives an at-a-glance cue:
-/// filled = active, hollow = idle, half = in between.
+/// Prefixed onto the status line as a layout-free stand-in for the colored
+/// status dot the Linux window draws as a separate widget (`nwg::Label`
+/// has no runtime-settable text color).
 const DOT_CONNECTED: &str = "●";
 const DOT_WAITING: &str = "○";
 const DOT_RECONNECTING: &str = "◐";
 
+const WIN_W: u32 = 360;
+const PAD: i32 = 20;
+const CW: u32 = WIN_W - (PAD as u32) * 2;
+const QR_BOX: u32 = 284;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutMode {
+    PairingEmpty,
+    ConnectedEmpty,
+    ConnectedWithHistory,
+    PairingWithHistory,
+}
+
 struct App {
     window: nwg::Window,
-    // GDI resources: like `qr_bitmap` below, the controls that use these
-    // only borrow the handle, so they have to outlive the window rather
-    // than drop at the end of whichever function builds them.
+    // GDI resources: the controls that use these only borrow the handle, so
+    // they must outlive the window.
     icon: nwg::Icon,
     status_font: nwg::Font,
     body_font: nwg::Font,
+    subtle_font: nwg::Font,
     status_label: nwg::Label,
+    regenerate_button: nwg::Button,
     qr_frame: nwg::ImageFrame,
     qr_bitmap: RefCell<Option<nwg::Bitmap>>,
     hint_label: nwg::Label,
-    regenerate_button: nwg::Button,
+    history_header: nwg::Label,
+    history_box: nwg::TextBox,
     copy_last_button: nwg::Button,
     clear_history_button: nwg::Button,
-    history_box: nwg::TextBox,
     notice: nwg::Notice,
-    // Menu-bar tray: a notification-area icon plus a popup menu with
-    // "Show", a checkable "Launch at login" toggle, and "Quit". Closing the
-    // window hides it here instead of quitting; the tray keeps the pairing
-    // server alive and is the way back to the window.
+    // Notification-area tray icon + popup menu ("Show", checkable
+    // "Launch at login", "Quit"). Closing the window hides it to the tray.
     tray: nwg::TrayNotification,
     tray_menu: nwg::Menu,
     tray_show: nwg::MenuItem,
@@ -71,30 +71,21 @@ struct App {
     tray_autostart: nwg::MenuItem,
     tray_sep2: nwg::MenuSeparator,
     tray_quit: nwg::MenuItem,
+    last_mode: Cell<Option<LayoutMode>>,
     server: Arc<PairingServer>,
-    // Written from the Tokio runtime's worker threads (see
-    // `forward_updates`), read only from the UI thread in response to
-    // `notice` firing -- the one piece of this struct that's ever
-    // touched off the UI thread, so it alone needs real synchronization
-    // rather than a `RefCell`.
+    // Written from the Tokio runtime's worker threads, read only from the
+    // UI thread in response to `notice` firing.
     latest_snapshot: Arc<Mutex<String>>,
 }
 
-/// Runs the Win32 message loop on the calling thread until the window is
-/// closed.
+/// Runs the Win32 message loop on the calling thread until "Quit" is chosen
+/// from the tray menu.
 pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
     let s = crate::i18n::strings();
 
     nwg::init().expect("failed to initialize native-windows-gui");
     let _ = nwg::Font::set_global_family("Segoe UI");
 
-    // App/title-bar/taskbar icon, decoded from the same PNG asset the
-    // Linux (.desktop) and macOS builds use, via the same WIC decoder the
-    // `image-decoder` feature already enables for the QR bitmap below --
-    // no separate .ico conversion needed. Decoded at 32x32 so it stays
-    // sharp; Windows scales it down further for the title bar itself as
-    // needed. Built before the window so it can be attached straight
-    // through the builder below.
     let mut icon = nwg::Icon::default();
     nwg::Icon::builder()
         .source_bin(Some(include_bytes!("../../assets/icon-256.png")))
@@ -102,17 +93,14 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
         .build(&mut icon)
         .expect("failed to build the app icon");
 
-    // A bolder, larger font for the status line, and a slightly larger
-    // one for everything else -- nwg's default GUI font is noticeably
-    // smaller than what the Linux (GTK) and macOS (AppKit) windows use
-    // for the same text.
     let mut status_font = nwg::Font::default();
     nwg::Font::builder()
         .family("Segoe UI")
-        .size(18)
-        .weight(700)
+        .size(19)
+        .weight(600)
         .build(&mut status_font)
         .expect("failed to build the status font");
+
     let mut body_font = nwg::Font::default();
     nwg::Font::builder()
         .family("Segoe UI")
@@ -120,19 +108,28 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
         .build(&mut body_font)
         .expect("failed to build the body font");
 
+    let mut subtle_font = nwg::Font::default();
+    nwg::Font::builder()
+        .family("Segoe UI")
+        .size(13)
+        .build(&mut subtle_font)
+        .expect("failed to build the subtle font");
+
     let mut app = App {
         window: Default::default(),
         icon,
         status_font,
         body_font,
+        subtle_font,
         status_label: Default::default(),
+        regenerate_button: Default::default(),
         qr_frame: Default::default(),
         qr_bitmap: RefCell::new(None),
         hint_label: Default::default(),
-        regenerate_button: Default::default(),
+        history_header: Default::default(),
+        history_box: Default::default(),
         copy_last_button: Default::default(),
         clear_history_button: Default::default(),
-        history_box: Default::default(),
         notice: Default::default(),
         tray: Default::default(),
         tray_menu: Default::default(),
@@ -141,23 +138,14 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
         tray_autostart: Default::default(),
         tray_sep2: Default::default(),
         tray_quit: Default::default(),
+        last_mode: Cell::new(None),
         server: server.clone(),
         latest_snapshot: Arc::new(Mutex::new(String::new())),
     };
 
     nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
-        // Just a starting size; `relayout` (from the first `render_snapshot`
-        // below) immediately resizes the window to fit exactly the controls
-        // visible in the current state. There's no GridLayout here on
-        // purpose: its equal rows can't collapse the space left by hidden
-        // controls, so it forced a tall, mostly-empty window. `relayout`
-        // positions everything absolutely, top to bottom, instead -- the
-        // idle window is then just status + QR + hint + button, and it grows
-        // only once a phone connects and the message log appears.
-        .size((316, 470))
-        // Centered on the primary monitor at launch instead of whatever
-        // default position Windows would otherwise pick.
+        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX | nwg::WindowFlags::VISIBLE)
+        .size((WIN_W as i32, 412))
         .center(true)
         .icon(Some(&app.icon))
         .title("PhoneInputConnect")
@@ -171,37 +159,51 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
         .build(&mut app.status_label)
         .expect("failed to build the status label");
 
+    nwg::Button::builder()
+        .text(s.button_new_code)
+        .font(Some(&app.subtle_font))
+        .parent(&app.window)
+        .build(&mut app.regenerate_button)
+        .expect("failed to build the regenerate button");
+
     nwg::ImageFrame::builder()
-        // `qr::build_data_uri`'s output isn't scaled to the frame --
-        // for this app's pairing URLs (fixed-length 256-bit token, so a
-        // fixed QR version) it renders at ~246x246px. `ImageFrame` uses
-        // SS_CENTERIMAGE, which draws the bitmap at its native size
-        // centered in the control and *clips* it if the control ends up
-        // smaller, rather than scaling it down. `relayout` gives it a
-        // 260x260 box -- comfortably above ~246px so nothing is clipped;
-        // this builder size is just the pre-`relayout` initial paint.
-        .size((260, 260))
+        // White card surface behind the QR bitmap (which renders ~246-270px
+        // natively via `SS_CENTERIMAGE` without scaling) so it reads cleanly
+        // against the Win32 window background and never clips.
+        .size((QR_BOX as i32, QR_BOX as i32))
+        .background_color(Some([255, 255, 255]))
         .parent(&app.window)
         .build(&mut app.qr_frame)
         .expect("failed to build the QR image frame");
 
     nwg::Label::builder()
         .text(s.hint_scan)
-        .font(Some(&app.body_font))
+        .font(Some(&app.subtle_font))
+        .h_align(nwg::HTextAlign::Center)
         .parent(&app.window)
         .build(&mut app.hint_label)
         .expect("failed to build the hint label");
 
-    nwg::Button::builder()
-        .text(s.button_new_code)
+    nwg::Label::builder()
+        .text(s.history_header)
+        .font(Some(&app.subtle_font))
+        .flags(nwg::LabelFlags::NONE)
+        .parent(&app.window)
+        .build(&mut app.history_header)
+        .expect("failed to build the history header");
+
+    nwg::TextBox::builder()
+        .readonly(true)
+        .flags(nwg::TextBoxFlags::VSCROLL | nwg::TextBoxFlags::AUTOVSCROLL)
         .font(Some(&app.body_font))
         .parent(&app.window)
-        .build(&mut app.regenerate_button)
-        .expect("failed to build the regenerate button");
+        .build(&mut app.history_box)
+        .expect("failed to build the history text box");
 
     nwg::Button::builder()
         .text(s.button_copy_last_message)
         .font(Some(&app.body_font))
+        .flags(nwg::ButtonFlags::NONE)
         .parent(&app.window)
         .build(&mut app.copy_last_button)
         .expect("failed to build the copy-last-message button");
@@ -209,26 +211,17 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
     nwg::Button::builder()
         .text(s.button_clear_history)
         .font(Some(&app.body_font))
+        .flags(nwg::ButtonFlags::NONE)
         .parent(&app.window)
         .build(&mut app.clear_history_button)
         .expect("failed to build the clear-history button");
-
-    nwg::TextBox::builder()
-        .readonly(true)
-        .font(Some(&app.body_font))
-        .parent(&app.window)
-        .build(&mut app.history_box)
-        .expect("failed to build the history text box");
 
     nwg::Notice::builder()
         .parent(&app.window)
         .build(&mut app.notice)
         .expect("failed to build the update notice");
 
-    // Tray icon plus its popup menu. The icon reuses the same app icon
-    // built above; the menu is parented to the window (a popup menu needs a
-    // window to route its command messages through) and shown on demand
-    // from the tray's click handlers below.
+    // Tray icon plus its popup menu.
     nwg::TrayNotification::builder()
         .parent(&app.window)
         .icon(Some(&app.icon))
@@ -271,17 +264,8 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
         .build(&mut app.tray_quit)
         .expect("failed to build the tray quit item");
 
-    // No layout manager: controls are placed absolutely by `relayout`,
-    // called from the first `render_snapshot` below and on every state
-    // change thereafter.
-
     let app = Rc::new(app);
 
-    // Bridge the server's dashboard broadcast (the same live-status
-    // stream the Linux window also renders from) onto the Win32 message
-    // loop: the background task just overwrites
-    // the shared latest-snapshot string and pokes `notice` to wake the
-    // UI thread, which re-reads it from the `OnNotice` handler below.
     {
         let latest = app.latest_snapshot.clone();
         *latest.lock().unwrap() = server.dashboard_snapshot();
@@ -294,9 +278,6 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
                         *latest.lock().unwrap() = json;
                         notice_sender.notice();
                     }
-                    // A slow-to-render UI missing a few intermediate
-                    // snapshots is harmless -- the next one received
-                    // still reflects current state.
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -304,25 +285,7 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
         });
     }
 
-    // Paint the current (already-fetched-above) state right away, via a
-    // *direct* call rather than through `notice()`: `Notice::sender().
-    // notice()` sends via `SendNotifyMessageW`, which for a same-thread
-    // target -- this is still the UI thread, before `dispatch_thread_events`
-    // below ever starts pumping messages -- dispatches synchronously
-    // through the window procedure immediately, not queued for later. But
-    // `full_bind_event_handler` (which is what actually routes a dispatched
-    // notice to `render_snapshot` via the `OnNotice` match arm) hasn't run
-    // yet at this point in the function, so that first notice had nowhere
-    // to go and was silently dropped -- the window was then stuck showing
-    // its build-time placeholder text forever, since nothing else ever
-    // triggers a first render. Calling `render_snapshot` directly instead
-    // sidesteps the notice/message-loop machinery entirely for this one
-    // render, which needs to happen unconditionally rather than depend on
-    // message-loop timing. Every later update still goes through `notice()`
-    // above, correctly: those really do need to cross from the Tokio
-    // runtime's worker thread onto this one, which `notice()` marshals via
-    // the window's message queue (a genuine cross-thread `SendNotifyMessageW`
-    // there, unlike this same-thread call).
+    // Paint the initial snapshot directly (before the event handler is bound).
     render_snapshot(&app);
 
     let weak_app = Rc::downgrade(&app);
@@ -333,55 +296,43 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
             };
             match evt {
                 // Closing the window hides it to the tray rather than
-                // quitting: cancel the actual close, then hide. "Quit" in
-                // the tray menu is what really exits.
-                nwg::Event::OnWindowClose => {
-                    if &handle == &app.window {
-                        if let nwg::EventData::OnWindowClose(data) = evt_data {
-                            data.close(false);
-                        }
-                        app.window.set_visible(false);
+                // quitting; "Quit" in the tray menu is what actually exits.
+                nwg::Event::OnWindowClose if handle == app.window => {
+                    if let nwg::EventData::OnWindowClose(data) = evt_data {
+                        data.close(false);
                     }
+                    app.window.set_visible(false);
                 }
-                // Right-click the tray icon: pop up the menu at the cursor.
-                nwg::Event::OnContextMenu => {
-                    if &handle == &app.tray {
-                        let (x, y) = nwg::GlobalCursor::position();
-                        app.tray_menu.popup(x, y);
-                    }
+                nwg::Event::OnContextMenu if handle == app.tray => {
+                    let (x, y) = nwg::GlobalCursor::position();
+                    app.tray_menu.popup(x, y);
                 }
-                // Left-click the tray icon: bring the window back.
-                nwg::Event::OnMousePress(nwg::MousePressEvent::MousePressLeftUp) => {
-                    if &handle == &app.tray {
-                        show_window(&app);
-                    }
+                nwg::Event::OnMousePress(nwg::MousePressEvent::MousePressLeftUp)
+                    if handle == app.tray =>
+                {
+                    show_window(&app);
                 }
                 nwg::Event::OnMenuItemSelected => {
-                    if &handle == &app.tray_show {
+                    if handle == app.tray_show {
                         show_window(&app);
-                    } else if &handle == &app.tray_autostart {
-                        // Flip to the opposite of the current checkmark,
-                        // then set the mark to the state that actually took
-                        // effect (so a failed write doesn't leave it lying).
+                    } else if handle == app.tray_autostart {
                         let took = crate::autostart::set_enabled(!app.tray_autostart.checked());
                         app.tray_autostart.set_checked(took);
-                    } else if &handle == &app.tray_quit {
+                    } else if handle == app.tray_quit {
                         nwg::stop_thread_dispatch();
                     }
                 }
                 nwg::Event::OnButtonClick => {
-                    if &handle == &app.regenerate_button {
+                    if handle == app.regenerate_button {
                         app.server.regenerate_token();
-                    } else if &handle == &app.copy_last_button {
+                    } else if handle == app.copy_last_button {
                         copy_last_message(&app);
-                    } else if &handle == &app.clear_history_button {
+                    } else if handle == app.clear_history_button {
                         app.server.clear_history();
                     }
                 }
-                nwg::Event::OnNotice => {
-                    if &handle == &app.notice {
-                        render_snapshot(&app);
-                    }
+                nwg::Event::OnNotice if handle == app.notice => {
+                    render_snapshot(&app);
                 }
                 _ => {}
             }
@@ -391,9 +342,7 @@ pub fn run(runtime: Arc<tokio::runtime::Runtime>, server: Arc<PairingServer>) {
     nwg::unbind_event_handler(&handler);
 }
 
-/// Un-hides and re-focuses the window (from the tray icon or its "Show"
-/// item). `restore` also un-minimizes it if it was minimized rather than
-/// hidden.
+/// Un-hides and re-focuses the window (from the tray icon or its "Show" item).
 fn show_window(app: &App) {
     app.window.set_visible(true);
     app.window.restore();
@@ -421,9 +370,7 @@ fn render_snapshot(app: &App) {
         app.status_label
             .set_text(&format!("{DOT_CONNECTED}  {}", s.status_connected));
         app.hint_label.set_text(s.hint_connected);
-        app.qr_frame.set_visible(false);
     } else {
-        app.qr_frame.set_visible(true);
         if reconnecting {
             app.status_label
                 .set_text(&format!("{DOT_RECONNECTING}  {}", s.status_reconnecting));
@@ -437,92 +384,107 @@ fn render_snapshot(app: &App) {
     }
 
     let mut history_text = String::new();
+    let mut has_history = false;
     if let Some(items) = snapshot.get("history").and_then(|v| v.as_array()) {
         for item in items {
             if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                if has_history {
+                    history_text.push_str("\r\n\r\n");
+                }
                 history_text.push_str(text);
-                history_text.push_str("\r\n");
+                has_history = true;
             }
         }
     }
     app.history_box.set_text(&history_text);
+    if has_history {
+        app.history_box.scroll_lastline();
+    }
 
-    // The message log and its buttons only appear once a phone connects, so
-    // the idle window is just status + QR + hint + button.
-    app.history_box.set_visible(connected);
-    app.copy_last_button.set_visible(connected);
-    app.clear_history_button.set_visible(connected);
-
-    // Reposition and resize the window to fit exactly what's now visible.
-    relayout(app, connected);
+    let mode = match (connected, has_history) {
+        (false, false) => LayoutMode::PairingEmpty,
+        (true, false) => LayoutMode::ConnectedEmpty,
+        (true, true) => LayoutMode::ConnectedWithHistory,
+        (false, true) => LayoutMode::PairingWithHistory,
+    };
+    apply_layout(app, mode);
 }
 
-/// Positions the controls top-to-bottom and shrinks the window to just fit
-/// them, so it's never taller than the current state needs. `!connected`
-/// shows the QR and a single full-width "New code" button; `connected`
-/// drops the QR and reveals the two-button row, "Clear", and the log.
-fn relayout(app: &App, connected: bool) {
-    const MARGIN: i32 = 14;
-    const CW: u32 = 272; // content column width
-    const GAP: i32 = 10;
-    const STATUS_H: u32 = 26;
-    const HINT_H: u32 = 44;
-    const BTN_H: u32 = 30;
-    const QR: u32 = 260;
-    const HIST_H: u32 = 200;
+/// Positions only the active controls for `mode`, hides everything unrelated,
+/// and adapts the window height when `mode` changes so hidden sections leave
+/// zero empty space behind.
+fn apply_layout(app: &App, mode: LayoutMode) {
+    let show_qr = matches!(mode, LayoutMode::PairingEmpty | LayoutMode::PairingWithHistory);
+    let show_hint = !matches!(mode, LayoutMode::ConnectedWithHistory);
+    let show_history = matches!(
+        mode,
+        LayoutMode::ConnectedWithHistory | LayoutMode::PairingWithHistory
+    );
 
-    let x = MARGIN;
-    let mut y = MARGIN;
+    // Top bar: status on the left, compact "New code" on the right.
+    let btn_w: u32 = 96;
+    let btn_h: u32 = 28;
+    let status_w: u32 = CW - btn_w - 8;
+    app.status_label.set_position(PAD, 18);
+    app.status_label.set_size(status_w, 28);
+    app.regenerate_button
+        .set_position(PAD + (CW - btn_w) as i32, 18);
+    app.regenerate_button.set_size(btn_w, btn_h);
 
-    app.status_label.set_position(x, y);
-    app.status_label.set_size(CW, STATUS_H);
-    y += STATUS_H as i32 + GAP;
+    let mut y: i32 = 60;
 
-    if !connected {
-        // QR centered in the content column.
-        let qr_x = x + (CW as i32 - QR as i32) / 2;
+    if show_qr {
+        let qr_x = ((WIN_W - QR_BOX) / 2) as i32;
         app.qr_frame.set_position(qr_x, y);
-        app.qr_frame.set_size(QR, QR);
-        y += QR as i32 + GAP;
+        app.qr_frame.set_size(QR_BOX, QR_BOX);
+        y += QR_BOX as i32 + 12;
     }
 
-    app.hint_label.set_position(x, y);
-    app.hint_label.set_size(CW, HINT_H);
-    y += HINT_H as i32 + GAP;
+    if show_hint {
+        let hint_h: u32 = if show_qr { 34 } else { 26 };
+        app.hint_label.set_position(PAD, y);
+        app.hint_label.set_size(CW, hint_h);
+        y += hint_h as i32 + 14;
+    }
 
-    if connected {
-        // "New code" and "Copy last message" side by side.
-        let half = (CW - GAP as u32) / 2;
-        app.regenerate_button.set_position(x, y);
-        app.regenerate_button.set_size(half, BTN_H);
-        app.copy_last_button.set_position(x + half as i32 + GAP, y);
-        app.copy_last_button.set_size(CW - half - GAP as u32, BTN_H);
-        y += BTN_H as i32 + GAP;
+    if show_history {
+        if show_qr {
+            y += 4;
+        }
+        app.history_header.set_position(PAD, y);
+        app.history_header.set_size(CW, 20);
+        y += 24;
 
-        app.clear_history_button.set_position(x, y);
-        app.clear_history_button.set_size(CW, BTN_H);
-        y += BTN_H as i32 + GAP;
+        let box_h: u32 = if show_qr { 116 } else { 248 };
+        app.history_box.set_position(PAD, y);
+        app.history_box.set_size(CW, box_h);
+        y += box_h as i32 + 12;
 
-        app.history_box.set_position(x, y);
-        app.history_box.set_size(CW, HIST_H);
-        y += HIST_H as i32 + GAP;
+        let gap: u32 = 10;
+        let half_w: u32 = (CW - gap) / 2;
+        let action_h: u32 = 32;
+        app.copy_last_button.set_position(PAD, y);
+        app.copy_last_button.set_size(half_w, action_h);
+        app.clear_history_button
+            .set_position(PAD + (half_w + gap) as i32, y);
+        app.clear_history_button.set_size(CW - half_w - gap, action_h);
+        y += action_h as i32 + 18;
     } else {
-        app.regenerate_button.set_position(x, y);
-        app.regenerate_button.set_size(CW, BTN_H);
-        y += BTN_H as i32 + GAP;
+        y += 8;
     }
 
-    // `y` carries a trailing GAP; replace it with the bottom margin to get
-    // the client height the controls need. nwg's window size is the *outer*
-    // rect (controls are placed in client coordinates), so pad for the
-    // title bar and borders or the bottom control would clip. These are
-    // ~100%-DPI approximations, in keeping with this module's fixed-pixel
-    // sizing elsewhere.
-    const V_CHROME: u32 = 39; // caption + top/bottom borders
-    const H_CHROME: u32 = 16; // left + right borders
-    let client_h = (y - GAP + MARGIN) as u32;
-    let win_w = CW + MARGIN as u32 * 2 + H_CHROME;
-    app.window.set_size(win_w, client_h + V_CHROME);
+    app.qr_frame.set_visible(show_qr);
+    app.hint_label.set_visible(show_hint);
+    app.history_header.set_visible(show_history);
+    app.history_box.set_visible(show_history);
+    app.copy_last_button.set_visible(show_history);
+    app.clear_history_button.set_visible(show_history);
+
+    if app.last_mode.get() != Some(mode) {
+        app.last_mode.set(Some(mode));
+        app.window.set_size(WIN_W, y as u32);
+    }
+    app.window.invalidate();
 }
 
 fn set_qr_image(app: &App, snapshot: &serde_json::Value) {
@@ -543,10 +505,6 @@ fn set_qr_image(app: &App, snapshot: &serde_json::Value) {
     match built {
         Ok(()) => {
             app.qr_frame.set_bitmap(Some(&bitmap));
-            // The frame only borrows the bitmap -- it has to be kept
-            // alive for as long as it's displayed, hence stashing it
-            // here rather than letting it drop at the end of this
-            // function.
             *app.qr_bitmap.borrow_mut() = Some(bitmap);
         }
         Err(err) => log::warn!("Failed to decode the QR code image: {err}"),

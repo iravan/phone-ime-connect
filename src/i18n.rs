@@ -41,20 +41,18 @@ pub struct Strings {
 
 const EN: Strings = Strings {
     connecting: "Connecting…",
-    hint_scan: "Scan with a phone on the same network.",
+    hint_scan: "Use your phone on the same Wi-Fi.",
     button_new_code: "New code",
-    button_clear_history: "Clear history",
-    button_copy_last_message: "Copy last message",
-    accessibility_needed: "Typing is off — grant Accessibility so messages can be typed into \
-                           the focused app.",
+    button_clear_history: "Clear",
+    button_copy_last_message: "Copy last",
+    accessibility_needed: "Typing is off — grant Accessibility to type into other apps.",
     button_open_accessibility: "Open Accessibility settings",
-    status_connected: "Phone connected",
-    hint_connected: "Messages you send from the phone appear below.",
-    status_reconnecting: "Phone disconnected — waiting to reconnect…",
-    hint_reconnecting: "The same code still works for a bit in case it reconnects on its \
-                         own; scan again if it doesn't.",
-    status_waiting: "Waiting for a phone to scan the code below",
-    history_header: "Received messages",
+    status_connected: "Connected",
+    hint_connected: "Type or dictate on your phone.",
+    status_reconnecting: "Reconnecting…",
+    hint_reconnecting: "Waiting for your phone, or scan again.",
+    status_waiting: "Scan to connect",
+    history_header: "Recent messages",
     history_empty: "No messages yet",
     copy_to_clipboard_tooltip: "Copy to clipboard",
     menu_show: "Show PhoneInputConnect",
@@ -64,18 +62,18 @@ const EN: Strings = Strings {
 
 const ZH_HANT: Strings = Strings {
     connecting: "連線中…",
-    hint_scan: "請使用同一網路下的手機掃描。",
-    button_new_code: "產生新代碼",
-    button_clear_history: "清除紀錄",
-    button_copy_last_message: "複製最後訊息",
-    accessibility_needed: "尚未開啟輸入功能 — 請授予「輔助使用」權限，訊息才能輸入到目前的 App。",
+    hint_scan: "請使用同一 Wi-Fi 下的手機掃描。",
+    button_new_code: "新代碼",
+    button_clear_history: "清除",
+    button_copy_last_message: "複製最新",
+    accessibility_needed: "尚未開啟輸入 — 請授予「輔助使用」權限以輸入到其他 App。",
     button_open_accessibility: "開啟輔助使用設定",
-    status_connected: "手機已連線",
-    hint_connected: "手機傳來的訊息會顯示在下方。",
-    status_reconnecting: "手機已中斷連線 — 正在等待重新連線…",
-    hint_reconnecting: "同一組代碼仍可短暫使用，以便自動重新連線；若無法自動重連，請重新掃描。",
-    status_waiting: "請使用手機掃描下方的代碼",
-    history_header: "已接收的訊息",
+    status_connected: "已連線",
+    hint_connected: "在手機上輸入或口述文字。",
+    status_reconnecting: "重新連線中…",
+    hint_reconnecting: "正在等待手機自動重連，或重新掃描。",
+    status_waiting: "掃描以連線",
+    history_header: "最近訊息",
     history_empty: "尚無訊息",
     copy_to_clipboard_tooltip: "複製到剪貼簿",
     menu_show: "顯示 PhoneInputConnect",
@@ -88,7 +86,7 @@ const ZH_HANT: Strings = Strings {
 /// cached rather than re-resolved per call.
 pub fn strings() -> &'static Strings {
     static CACHE: OnceLock<&'static Strings> = OnceLock::new();
-    *CACHE.get_or_init(|| if is_traditional_chinese() { &ZH_HANT } else { &EN })
+    CACHE.get_or_init(|| if is_traditional_chinese() { &ZH_HANT } else { &EN })
 }
 
 /// Traditional Chinese locales: Taiwan, Hong Kong, Macau, or an explicit
